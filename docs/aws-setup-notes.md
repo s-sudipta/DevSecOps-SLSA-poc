@@ -65,13 +65,19 @@ Controls **who** is allowed to assume the IAM role. Locked down to a single repo
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:<GITHUB_OWNER>/<REPO_NAME>:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": "repo:<GITHUB_OWNER>@<OWNER_ID>/<REPO_NAME>@<REPO_ID>:ref:refs/heads/main"
         }
       }
     }
   ]
 }
 ```
+> **Real-world note (GitHub OIDC immutable IDs):** Newer GitHub repos include numeric owner and repo IDs (`@<OWNER_ID>` and `@<REPO_ID>`) inside the `sub` claim to prevent repo-rename/recreation spoofing. If `AssumeRoleWithWebIdentity` fails with `AccessDenied`, inspect the exact `Username` claim GitHub sent in AWS CloudTrail:
+> ```powershell
+> aws cloudtrail lookup-events `
+>   --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity `
+>   --region ap-south-1 --max-results 1
+> ```
 
 ### 3. Create the IAM Role
 ```powershell
