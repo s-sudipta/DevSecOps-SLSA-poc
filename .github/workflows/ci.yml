@@ -1,14 +1,4 @@
-# ==============================================================================
-# Caller Workflow — policy-service
-# ==============================================================================
-# Notice how tiny this file is! App teams don't copy-paste CI logic.
-# They just call the reusable golden template and pass app-specific inputs.
-#
-# When moved to a separate Golden Pipeline Repo in production, change `uses:` to:
-#   uses: <org>/golden-pipelines/.github/workflows/reusable-maven-docker-ci.yml@v1
-# ==============================================================================
-
-name: CI - Policy Service
+name: CI
 
 on:
   push:
@@ -22,12 +12,6 @@ permissions:
 
 jobs:
   ci:
-    uses: ./.github/workflows/reusable-maven-docker-ci.yml
+    uses: ./.github/workflows/java-ci.yml
     with:
       app-name: policy-service
-      archetype: core-containerized
-      java-version: "21"
-      dockerfile-path: Dockerfile
-      build-context: .
-      expected-user: appuser
-      runner-label: ubuntu-latest

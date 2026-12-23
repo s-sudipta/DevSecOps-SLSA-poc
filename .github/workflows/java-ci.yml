@@ -1,0 +1,44 @@
+name: Java CI Template
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        required: true
+        type: string
+      java-version:
+        default: "21"
+        type: string
+      runner:
+        default: "ubuntu-latest"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          cache: maven
+
+      - name: Run tests
+        run: mvn -B test
+
+      - name: Build Docker image
+        run: docker build -t ${{ inputs.app-name }}:${{ github.sha }} .
+
+      - name: Check non-root user
+        run: |
+          USER_NAME=$(docker inspect --format='{{.Config.User}}' ${{ inputs.app-name }}:${{ github.sha }})
+          echo "Running as: $USER_NAME"
+          test "$USER_NAME" != "" && test "$USER_NAME" != "root"
