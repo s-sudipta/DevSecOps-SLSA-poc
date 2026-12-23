@@ -1,17 +1,24 @@
-name: CI
+# Name shown in the GitHub Actions tab
+name: Policy-Service
 
+# When this workflow should run
 on:
   push:
-    branches: ["main"]
+    branches: ["main"]   # Runs on every push to main
   pull_request:
-    branches: ["main"]
-  workflow_dispatch:
+    branches: ["main"]   # Runs on PRs targeting main
+  workflow_dispatch:     # Adds a manual "Run workflow" button in GitHub UI
 
+# Gives the pipeline read-only access to the repo (least privilege)
 permissions:
   contents: read
 
 jobs:
   ci:
+    # Calls the reusable template inside this repo instead of duplicating steps
     uses: ./.github/workflows/java-ci.yml
+    # Values passed into the template (same inputs any other Java app would pass)
     with:
       app-name: policy-service
+      java-version: "21"
+      runner: ubuntu-latest

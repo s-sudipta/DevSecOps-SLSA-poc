@@ -1,29 +1,35 @@
+# Reusable CI template shared by Java/Spring Boot services
 name: Java CI Template
 
+# workflow_call means this file only runs when another workflow calls it
 on:
   workflow_call:
     inputs:
       app-name:
-        required: true
+        required: true       # Every app must provide its own image name
         type: string
       java-version:
-        default: "21"
+        default: "21"        # JDK version to install (caller can override)
         type: string
       runner:
-        default: "ubuntu-latest"
+        default: "ubuntu-latest"  # VM label (GitHub-hosted now, EC2 self-hosted later)
         type: string
 
+# Minimum permission needed to clone the code
 permissions:
   contents: read
 
 jobs:
   build:
+    # Picks the VM passed in by the caller
     runs-on: ${{ inputs.runner }}
 
     steps:
+      # Runner starts empty, so first download the repo code
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # Install the requested Java version and cache Maven downloads to speed up runs
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -31,12 +37,15 @@ jobs:
           java-version: ${{ inputs.java-version }}
           cache: maven
 
+      # Run unit and controller tests (-B = batch/CI mode, no interactive prompts)
       - name: Run tests
         run: mvn -B test
 
+      # Build the Docker image tagged with the exact Git commit SHA (no mutable "latest" tag)
       - name: Build Docker image
         run: docker build -t ${{ inputs.app-name }}:${{ github.sha }} .
 
+      # Fail the build if the container runs as root (basic security check)
       - name: Check non-root user
         run: |
           USER_NAME=$(docker inspect --format='{{.Config.User}}' ${{ inputs.app-name }}:${{ github.sha }})
