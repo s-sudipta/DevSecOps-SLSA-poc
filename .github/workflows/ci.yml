@@ -4,14 +4,15 @@ name: Policy-Service
 # When this workflow should run
 on:
   push:
-    branches: ["main"]   # Runs on every push to main
+    branches: ["main"]   # Runs on every push to main (tests, build, push to ECR)
   pull_request:
-    branches: ["main"]   # Runs on PRs targeting main
+    branches: ["main"]   # Runs on PRs targeting main (tests & build only — no AWS push)
   workflow_dispatch:     # Adds a manual "Run workflow" button in GitHub UI
 
-# Gives the pipeline read-only access to the repo (least privilege)
+# Minimum permissions needed by this workflow
 permissions:
-  contents: read
+  contents: read         # Read-only access to repo code
+  id-token: write        # Lets GitHub issue a short-lived OIDC token for AWS login
 
 jobs:
   ci:
@@ -22,3 +23,6 @@ jobs:
       app-name: policy-service
       java-version: "21"
       runner: ubuntu-latest
+      aws-region: ap-south-1
+      aws-role-arn: arn:aws:iam::891377154072:role/absli-poc-github-actions
+      ecr-repo: policy-service
