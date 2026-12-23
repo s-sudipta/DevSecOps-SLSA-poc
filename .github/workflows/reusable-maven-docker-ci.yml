@@ -1,0 +1,101 @@
+# ==============================================================================
+# Reusable CI Template — Maven / Spring Boot (Containerized Archetype)
+# ==============================================================================
+# Purpose:
+#   Follows the "Golden Pipeline Repository" pattern from the ABSLI proposal
+#   (Slides 9 & 10). Right now it lives in this PoC repo so you can run it
+#   immediately; in production you move this file into a central repo such as:
+#     <org>/golden-pipelines/.github/workflows/reusable-maven-docker-ci.yml@v1
+#   and every Spring Boot app simply calls it with its own inputs.
+# ==============================================================================
+
+name: Reusable CI - Maven & Docker
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: "Application / image name (e.g. policy-service)"
+        required: true
+        type: string
+      archetype:
+        description: "ABSLI application archetype (e.g. core, digital, middleware)"
+        required: false
+        type: string
+        default: "core-containerized"
+      java-version:
+        description: "JDK version used to compile and test"
+        required: false
+        type: string
+        default: "21"
+      dockerfile-path:
+        description: "Path to the Dockerfile"
+        required: false
+        type: string
+        default: "Dockerfile"
+      build-context:
+        description: "Docker build context directory"
+        required: false
+        type: string
+        default: "."
+      expected-user:
+        description: "Expected non-root container user (leave empty to skip check)"
+        required: false
+        type: string
+        default: "appuser"
+      runner-label:
+        description: "GitHub runner label (use ubuntu-latest now; switch to self-hosted in Step 4)"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+    outputs:
+      image-tag:
+        description: "Tag of the Docker image built by this workflow"
+        value: ${{ jobs.build-and-test.outputs.image-tag }}
+
+# Least-privilege permissions
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ inputs.app-name }} / ${{ inputs.archetype }})
+    runs-on: ${{ inputs.runner-label }}
+    outputs:
+      image-tag: ${{ steps.meta.outputs.image-tag }}
+
+    steps:
+      - name: 1. Checkout source code
+        uses: actions/checkout@v4
+
+      - name: 2. Compute image metadata
+        id: meta
+        run: |
+          IMAGE_TAG="${{ inputs.app-name }}:${{ github.sha }}"
+          echo "image-tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Archetype: ${{ inputs.archetype }}"
+          echo "Image Tag: $IMAGE_TAG"
+
+      - name: 3. Set up Java ${{ inputs.java-version }} (with Maven cache)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          cache: maven
+
+      - name: 4. Run Maven unit and controller tests
+        run: mvn -B test
+
+      - name: 5. Build Docker image
+        run: |
+          docker build \
+            -f "${{ inputs.dockerfile-path }}" \
+            -t "${{ steps.meta.outputs.image-tag }}" \
+            "${{ inputs.build-context }}"
+
+      - name: 6. Verify image runs as non-root user
+        if: inputs.expected-user != ''
+        run: |
+          ACTUAL_USER=$(docker inspect --format='{{.Config.User}}' "${{ steps.meta.outputs.image-tag }}")
+          echo "Container user: $ACTUAL_USER (expected: ${{ inputs.expected-user }})"
+          test "$ACTUAL_USER" = "${{ inputs.expected-user }}"

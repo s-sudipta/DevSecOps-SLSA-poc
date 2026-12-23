@@ -1,41 +1,33 @@
-name: CI - Test and Build Docker Image
+# ==============================================================================
+# Caller Workflow — policy-service
+# ==============================================================================
+# Notice how tiny this file is! App teams don't copy-paste CI logic.
+# They just call the reusable golden template and pass app-specific inputs.
+#
+# When moved to a separate Golden Pipeline Repo in production, change `uses:` to:
+#   uses: <org>/golden-pipelines/.github/workflows/reusable-maven-docker-ci.yml@v1
+# ==============================================================================
 
-# When does this pipeline run?
+name: CI - Policy Service
+
 on:
   push:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-  workflow_dispatch: # Lets you click "Run workflow" manually in GitHub UI
+  workflow_dispatch:
 
-# Least-privilege token permission (DevSecOps best practice)
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Test Spring Boot & Build Docker Image
-    runs-on: ubuntu-latest # Temporary VM lent by GitHub (we'll move to AWS EC2 self-hosted in Step 4)
-
-    steps:
-      - name: 1. Checkout source code
-        uses: actions/checkout@v4
-
-      - name: 2. Set up Java 21 (with Maven cache)
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      - name: 3. Run unit and controller tests
-        run: mvn -B test
-
-      - name: 4. Build Docker image
-        run: docker build -t policy-service:${{ github.sha }} .
-
-      - name: 5. Verify image runs as non-root user
-        run: |
-          IMAGE_USER=$(docker inspect --format='{{.Config.User}}' policy-service:${{ github.sha }})
-          echo "Container user: $IMAGE_USER"
-          test "$IMAGE_USER" = "appuser"
+  ci:
+    uses: ./.github/workflows/reusable-maven-docker-ci.yml
+    with:
+      app-name: policy-service
+      archetype: core-containerized
+      java-version: "21"
+      dockerfile-path: Dockerfile
+      build-context: .
+      expected-user: appuser
+      runner-label: ubuntu-latest
