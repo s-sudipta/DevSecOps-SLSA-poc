@@ -22,7 +22,8 @@ jobs:
     with:
       app-name: policy-service
       java-version: "21"
-      runner: ubuntu-latest
+      # Public-repo safety: main runs on our AWS EC2 runner; PRs stay on GitHub-hosted VM
+      runner: ${{ github.ref == 'refs/heads/main' && 'absli-build' || 'ubuntu-latest' }}
       aws-region: ap-south-1
       aws-role-arn: arn:aws:iam::891377154072:role/absli-poc-github-actions
       ecr-repo: policy-service

@@ -181,4 +181,175 @@ aws secretsmanager describe-secret --secret-id absli-poc/policy-service --region
 
 ---
 
-*Upcoming sections (we'll append each step as we build it): Step 4 (EC2 Self-Hosted Runners), Step 5 (SPIRE), Step 6 (Rekor), Step 7 (AWS KMS Signing), Cleanup Commands.*
+## Step 4A — Lightweight EC2 Self-Hosted Runner Host (`absli-poc-host`)
+
+### Purpose
+Creates a single Ubuntu 24.04 `t3.medium` VM (2 vCPU, 4 GiB RAM) that hosts the PoC's Build runner, Deploy runner, SPIRE (Step 5), and Rekor (Step 6). Uses **AWS SSM Session Manager** instead of SSH keys so **zero inbound ports** are opened.
+
+### 1. Create EC2 Trust Policy (`ec2-trust-policy.json`)
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Service": "ec2.amazonaws.com" },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+```
+
+### 2. Create IAM Role & Instance Profile (SSM Access)
+```powershell
+aws iam create-role `
+  --role-name absli-poc-ec2-role `
+  --assume-role-policy-document file://ec2-trust-policy.json `
+  --description "ABSLI PoC EC2 role for SSM Session Manager access"
+
+aws iam attach-role-policy `
+  --role-name absli-poc-ec2-role `
+  --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+aws iam create-instance-profile --instance-profile-name absli-poc-ec2-role
+
+aws iam add-role-to-instance-profile `
+  --instance-profile-name absli-poc-ec2-role `
+  --role-name absli-poc-ec2-role
+```
+
+### 3. Create Zero-Inbound Security Group
+```powershell
+$sgId = aws ec2 create-security-group `
+  --group-name absli-poc-runner-sg `
+  --description "ABSLI PoC EC2 host - outbound only (SSM + GitHub runner)" `
+  --vpc-id <DEFAULT_VPC_ID> `
+  --region ap-south-1 `
+  --query "GroupId" --output text
+```
+- **Inbound rules:** None (SSM and GitHub Actions both connect outbound over HTTPS).
+
+### 4. Find Latest Ubuntu 24.04 LTS AMI & Create Disk Config (`block-device-mappings.json`)
+```powershell
+aws ec2 describe-images `
+  --owners 099720109477 `
+  --region ap-south-1 `
+  --filters "Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*" "Name=state,Values=available" `
+  --query "sort_by(Images, &CreationDate)[-1].[ImageId,Name]" `
+  --output text
+```
+```json
+[
+  {
+    "DeviceName": "/dev/sda1",
+    "Ebs": {
+      "VolumeSize": 30,
+      "VolumeType": "gp3",
+      "Encrypted": true,
+      "DeleteOnTermination": true
+    }
+  }
+]
+```
+
+### 5. Launch the EC2 Instance (IMDSv2 Enforced)
+```powershell
+aws ec2 run-instances `
+  --region ap-south-1 `
+  --image-id <UBUNTU_24_04_AMI_ID> `
+  --instance-type t3.medium `
+  --security-group-ids $sgId `
+  --iam-instance-profile Name=absli-poc-ec2-role `
+  --block-device-mappings file://block-device-mappings.json `
+  --metadata-options "HttpTokens=required,HttpEndpoint=enabled" `
+  --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=absli-poc-host},{Key=Project,Value=ABSLI-Module07-PoC}]"
+```
+| Flag | Why we use it |
+|---|---|
+| `--instance-type t3.medium` | 4 GiB RAM handles Maven, Docker, SPIRE, and Rekor comfortably (~₹3.80/hr only while running). |
+| `--iam-instance-profile` | Lets the VM talk to AWS SSM without storing access keys on disk. |
+| `Encrypted: true` | Encrypts the 30 GB EBS root volume at rest. |
+| `HttpTokens=required` | Enforces **IMDSv2**, protecting instance metadata from SSRF attacks. |
+
+**Status:** Completed.
+
+### Cost-Saving Commands (Stop / Start EC2 when taking a break)
+```powershell
+# Stop EC2 (compute drops to ₹0/hr immediately)
+aws ec2 stop-instances --instance-ids <INSTANCE_ID> --region ap-south-1
+
+# Start EC2 again
+aws ec2 start-instances --instance-ids <INSTANCE_ID> --region ap-south-1
+```
+
+---
+
+## Step 4B — Install Docker & Register 2 Self-Hosted Runners
+
+### Purpose
+Sets up two separate GitHub Actions runner agents on `absli-poc-host` (matching Slide 10's Build vs. Deploy separation) running as a non-root Linux user **`ghrunner`**.
+
+### 1. Prepare VM (run in AWS Console → EC2 → Connect → Session Manager)
+```bash
+sudo apt-get update -y && sudo apt-get install -y curl jq unzip ca-certificates gnupg
+curl -fsSL https://get.docker.com | sudo sh
+
+# Dedicated non-root user for CI jobs + docker group access
+sudo useradd -m -s /bin/bash ghrunner || true
+sudo usermod -aG docker ghrunner
+
+# 2 GB swap buffer to avoid OOM crashes when Maven + Rekor + SPIRE share 4 GB RAM
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+### 2. Download, Verify SHA-256 & Extract Runner (as `ghrunner`)
+```bash
+sudo -iu ghrunner
+mkdir runner-build && cd runner-build
+
+# Exact commands from GitHub → Settings → Actions → Runners → New self-hosted runner
+curl -o actions-runner-linux-x64-2.338.2.tar.gz -L https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz
+echo "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40  actions-runner-linux-x64-2.338.2.tar.gz" | shasum -a 256 -c
+tar xzf ./actions-runner-linux-x64-2.338.2.tar.gz
+```
+> Validating the SHA-256 checksum ensures the runner installer wasn't tampered with in transit.
+
+### 3. Configure & Start `absli-build`
+```bash
+./config.sh --url https://github.com/<GITHUB_OWNER>/<REPO_NAME> --token <RUNNER_TOKEN>
+# Prompts: Default group (Enter), name: absli-build, label: absli-build, work folder (Enter)
+
+exit
+sudo bash -c "cd /home/ghrunner/runner-build && ./svc.sh install ghrunner"
+sudo bash -c "cd /home/ghrunner/runner-build && ./svc.sh start"
+sudo bash -c "cd /home/ghrunner/runner-build && ./svc.sh status"
+```
+
+### 4. Repeat for `absli-deploy`
+```bash
+sudo -iu ghrunner
+mkdir runner-deploy && cd runner-deploy
+cp ~/runner-build/actions-runner-linux-x64-2.338.2.tar.gz .
+tar xzf ./actions-runner-linux-x64-2.338.2.tar.gz
+./config.sh --url https://github.com/<GITHUB_OWNER>/<REPO_NAME> --token <RUNNER_TOKEN>
+# Prompts: Default group (Enter), name: absli-deploy, label: absli-deploy, work folder (Enter)
+
+exit
+sudo bash -c "cd /home/ghrunner/runner-deploy && ./svc.sh install ghrunner"
+sudo bash -c "cd /home/ghrunner/runner-deploy && ./svc.sh start"
+sudo bash -c "cd /home/ghrunner/runner-deploy && ./svc.sh status"
+```
+
+### 5. Public-Repo Workflow Guard (`ci.yml`)
+```yaml
+runner: ${{ github.ref == 'refs/heads/main' && 'absli-build' || 'ubuntu-latest' }}
+```
+- `main` pushes run on our AWS EC2 runner (`absli-build`).
+- External pull requests stay on GitHub's throwaway `ubuntu-latest` VM.
+
+**Status:** Completed.
+
+---
+
+*Upcoming sections (we'll append each step as we build it): Step 5 (SPIRE), Step 6 (Rekor), Step 7 (AWS KMS Signing), Cleanup Commands.*
