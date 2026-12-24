@@ -47,9 +47,9 @@ jobs:
           java-version: ${{ inputs.java-version }}
           cache: maven
 
-      # Run unit and controller tests (-B = batch/CI mode, no interactive prompts)
+      # Run unit and controller tests using the pinned Maven Wrapper (works on any fresh runner)
       - name: Run tests
-        run: mvn -B test
+        run: ./mvnw -B test
 
       # Build the Docker image tagged with the exact Git commit SHA (no mutable "latest" tag)
       - name: Build Docker image
