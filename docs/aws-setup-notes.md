@@ -352,4 +352,69 @@ runner: ${{ github.ref == 'refs/heads/main' && 'absli-build' || 'ubuntu-latest' 
 
 ---
 
-*Upcoming sections (we'll append each step as we build it): Step 5 (SPIRE), Step 6 (Rekor), Step 7 (AWS KMS Signing), Cleanup Commands.*
+## Step 5 — Central SPIRE Server, Agent & Node Attestation
+
+### Purpose
+Implements **SPIFFE/SPIRE** workload identity on `absli-poc-host` (Module 07 & Slide 10):
+- `spire-server` issues short-lived (`1h`) X.509 **SVID** certificates under trust domain `absli.poc`.
+- `spire-agent` verifies the VM via **node attestation** (`join_token`) and exposes `/opt/spire/sockets/agent.sock`.
+- Only Linux user **`ghrunner`** receives `spiffe://absli.poc/runner/absli-poc-host` (any other user is denied).
+
+### 1. Download, Verify SHA-256 & Install SPIRE (`v1.17.0`) into `/opt/spire`
+```bash
+curl -fsSL -o ~/spire.tar.gz https://github.com/spiffe/spire/releases/download/v1.17.0/spire-1.17.0-linux-amd64-musl.tar.gz
+echo "2ffa4098362be3206c59c6c9a3bea0a04ad16f72f69075e864c1559a3aafa318  $HOME/spire.tar.gz" | sha256sum -c
+sudo mkdir -p /opt/spire
+sudo tar -xzf ~/spire.tar.gz -C /opt/spire --strip-components=1
+rm -f ~/spire.tar.gz
+```
+
+### 2. Configure & Start `spire-server` (`/opt/spire/conf/server/server.conf`)
+- Trust domain: `absli.poc`
+- Admin socket: `/tmp/spire-server/private/api.sock`
+- Bind: `127.0.0.1:8081` (`gRPC + mTLS`)
+- Plugins: `DataStore "sql"` (sqlite3), `NodeAttestor "join_token"`, `KeyManager "disk"`
+- Managed via `systemd` service `/etc/systemd/system/spire-server.service`
+
+```bash
+sudo /opt/spire/bin/spire-server healthcheck -socketPath /tmp/spire-server/private/api.sock
+```
+
+### 3. Bootstrap Trust Bundle, Generate Join Token & Start `spire-agent`
+```bash
+# Export public root CA bundle
+sudo /opt/spire/bin/spire-server bundle show -format pem -socketPath /tmp/spire-server/private/api.sock \
+  | sudo tee /opt/spire/data/agent/bundle.crt > /dev/null
+
+# Generate one-time join token for node attestation
+JOIN_TOKEN=$(sudo /opt/spire/bin/spire-server token generate \
+  -socketPath /tmp/spire-server/private/api.sock \
+  -spiffeID spiffe://absli.poc/node/absli-poc-host | awk '{print $2}')
+
+# First run performs node attestation and persists SVID in /opt/spire/data/agent
+sudo /opt/spire/bin/spire-agent run -config /opt/spire/conf/agent/agent.conf -joinToken "$JOIN_TOKEN"
+# (Ctrl+C after "Node attestation was successful", then enable/start spire-agent.service without -joinToken)
+```
+> In production AWS, `NodeAttestor "aws_iid"` can verify EC2 Instance Identity Documents automatically instead of a manual join token.
+
+### 4. Register Workload Entry & Verify Positive/Negative Access
+```bash
+# Register ghrunner under the attested agent's SPIFFE ID
+sudo /opt/spire/bin/spire-server entry create \
+  -socketPath /tmp/spire-server/private/api.sock \
+  -parentID spiffe://absli.poc/spire/agent/join_token/<AGENT_TOKEN_UUID> \
+  -spiffeID spiffe://absli.poc/runner/absli-poc-host \
+  -selector unix:user:ghrunner
+
+# Positive test (succeeds — returns 1h X.509 SVID)
+sudo -u ghrunner /opt/spire/bin/spire-agent api fetch x509 -socketPath /opt/spire/sockets/agent.sock
+
+# Negative test (denied — PermissionDenied: no identity issued)
+/opt/spire/bin/spire-agent api fetch x509 -socketPath /opt/spire/sockets/agent.sock
+```
+
+**Status:** Completed.
+
+---
+
+*Upcoming sections (we'll append each step as we build it): Step 6 (Rekor), Step 7 (AWS KMS Signing), Cleanup Commands.*
